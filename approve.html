@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<!-- Locks the page down: no external scripts, styles, images, fonts or network calls of any kind. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Payment approval</title>
+<!--
+  Payment approval page  (version 3.0)
+  ------------------------------------------------------------------------
+  Opened from the "Review with checkboxes" button in the Business Central
+  approval email. Everything shown comes from the part of the link after "#",
+  which browsers never send to the web server. The page stores nothing on the
+  server and makes no network calls. It only writes ONE reply email, e.g.
+      REJECT 2 Reason: Wrong amount
+      APPROVE REST
+  which the approver sends from his own mail app. The BC mail reader acts on it.
+
+  Link data (JSON, UTF-8, base64url) - keys:
+    g batch code (EB...)    r reply mailbox      t title (fallback)
+    n batch description     b requested by       c company name
+    x valid-until text      e expiry, ISO 8601   a approver e-mail
+    l lines: [ #, date text, voucher no., account (type + no.), description, amount,
+               account name, posting date ISO (yyyy-mm-dd), paid-from name ]
+    (keys/fields after "amount" are optional; older links still work)
+-->
+<style>
+  :root {
+    --green:#116329; --green-bg:#eaf6ee; --red:#b3261e; --red-bg:#fdeceb; --blue:#0b57d0; --amber:#8a5300; --amber-bg:#fff1d6;
+    --text:#111; --muted:#3b3b3b; --line:#cdd2d9; --card:#fff; --page:#f2f4f7;
+  }
+  * { box-sizing:border-box; }
+  html { -webkit-text-size-adjust:100%; scroll-behavior:smooth; }
+  body { margin:0; font-family:"Segoe UI", Roboto, "Noto Sans", Arial, sans-serif; font-size:18px; line-height:1.45;
+         color:var(--text); background:var(--page); }
+  button, input, select { font:inherit; }
+  :focus-visible { outline:3px solid var(--blue); outline-offset:2px; }
+  .wrap { max-width:760px; margin:0 auto; }
+
+  /* header */
+  header { background:var(--card); padding:14px 16px; border-bottom:2px solid var(--line); }
+  .brand { display:flex; align-items:center; gap:10px; font-size:15px; color:var(--muted); }
+  .brand img { height:28px; width:auto; }
+  h1 { font-size:24px; margin:4px 0 6px; line-height:1.25; }
+  .facts { font-size:18px; }
+  .facts b { font-weight:800; }
+  .sub { font-size:16px; color:var(--muted); margin-top:4px; }
+
+  .banner { margin:12px 12px 0; padding:14px; border-radius:10px; font-size:18px; }
+  .banner.warn { background:var(--amber-bg); color:var(--amber); border:2px solid #d4a72c; }
+  .banner.bad  { background:var(--red-bg); color:var(--red); border:2px solid var(--red); font-weight:600; }
+
+  /* controls */
+  .controls { padding:12px 12px 0; display:grid; gap:10px; }
+  .tabs { display:grid; grid-template-columns:1fr 1fr; border:2px solid var(--blue); border-radius:12px; overflow:hidden; }
+  .tabs button { min-height:52px; border:0; background:#fff; color:var(--blue); font-size:18px; font-weight:700; cursor:pointer; }
+  .tabs button.on { background:var(--blue); color:#fff; }
+  .row2 { display:flex; gap:10px; }
+  .row2 input { flex:1; min-width:0; min-height:52px; padding:10px 14px; font-size:18px; border:2px solid var(--line); border-radius:12px; background:#fff; }
+  .sort { min-height:52px; padding:0 14px; border:2px solid var(--line); border-radius:12px; background:#fff; color:var(--text);
+          font-size:17px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .count { font-size:16px; color:var(--muted); padding:8px 14px 0; }
+
+  /* payment cards */
+  .list { padding:4px 12px 8px; }
+  .card { background:var(--card); border:2px solid var(--line); border-left:6px solid #9fd3ae; border-radius:12px; margin:12px 0; padding:14px; }
+  .card.rejected { border-color:var(--red); border-left:10px solid var(--red); background:#fffafa; }
+  .card.hidden { display:none; }
+  .top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .no { font-size:16px; color:var(--muted); font-weight:600; }
+  .large { font-size:14px; font-weight:800; color:var(--amber); background:var(--amber-bg); border:1.5px solid #d4a72c;
+           border-radius:20px; padding:2px 10px; white-space:nowrap; }
+  .main { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-top:4px; }
+  .who { font-size:20px; font-weight:700; overflow-wrap:anywhere; }
+  .amount { font-size:24px; font-weight:800; white-space:nowrap; }
+  .desc { font-size:17px; margin-top:4px; overflow-wrap:anywhere; }
+  .meta { font-size:16px; color:var(--muted); margin-top:6px; overflow-wrap:anywhere; }
+  .choice { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+  .choice button { min-height:56px; border-radius:12px; font-size:19px; font-weight:700; cursor:pointer; background:#fff;
+                   border:2px solid var(--line); color:var(--muted); }
+  .choice .ok.sel { background:var(--green-bg); border-color:var(--green); color:var(--green); }
+  .choice .nok:not(.sel) { color:var(--red); border-color:#e3b3b0; }
+  .choice .nok.sel { background:var(--red); border-color:var(--red); color:#fff; }
+  .reason { display:none; margin-top:12px; padding-top:12px; border-top:1px dashed var(--line); }
+  .card.rejected .reason { display:block; }
+  .reason .lbl { font-size:17px; font-weight:600; margin-bottom:8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+  .chips button { min-height:48px; padding:6px 14px; border-radius:24px; border:2px solid var(--line); background:#fff;
+                  color:var(--text); font-size:17px; cursor:pointer; }
+  .chips button.sel { border-color:var(--red); background:var(--red-bg); color:var(--red); font-weight:700; }
+  .reason input { width:100%; min-height:52px; padding:10px 12px; font-size:18px; border:2px solid var(--line); border-radius:10px; background:#fff; }
+
+  .empty { display:none; margin:12px; padding:18px; background:#fff; border:2px dashed var(--line); border-radius:12px; font-size:18px; }
+  .linkbtn { margin-top:10px; min-height:50px; width:100%; border:2px solid var(--blue); color:var(--blue); background:#fff;
+             border-radius:10px; font-size:18px; font-weight:700; cursor:pointer; }
+
+  .bulk { padding:4px 12px 8px; display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .bulk button { min-height:50px; border-radius:10px; font-size:17px; font-weight:600; background:#fff; cursor:pointer;
+                 border:2px solid var(--line); color:var(--muted); }
+  .trust { padding:6px 16px 190px; font-size:15px; color:var(--muted); text-align:center; }
+
+  /* footer */
+  footer { position:fixed; left:0; right:0; bottom:0; z-index:10; background:#fff; border-top:2px solid var(--line);
+           padding:10px 14px calc(12px + env(safe-area-inset-bottom)); box-shadow:0 -4px 14px rgba(0,0,0,.10); }
+  .tot { font-size:17px; margin-bottom:8px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; }
+  .tot .g { color:var(--green); font-weight:700; } .tot .r { color:var(--red); font-weight:700; }
+  .big { width:100%; min-height:60px; border:0; border-radius:14px; font-size:21px; font-weight:800; color:#fff; background:var(--blue); cursor:pointer; }
+  .big:disabled { background:#8c959f; cursor:not-allowed; }
+  .big.green { background:var(--green); }
+  .plain { width:100%; min-height:56px; margin-top:12px; border:2px solid var(--line); border-radius:14px; background:#fff;
+           color:var(--text); font-size:19px; font-weight:700; cursor:pointer; }
+
+  .totop { position:fixed; right:14px; bottom:150px; z-index:11; display:none; min-width:56px; min-height:56px; border-radius:28px;
+           border:2px solid var(--blue); background:#fff; color:var(--blue); font-size:16px; font-weight:800; cursor:pointer;
+           box-shadow:0 3px 10px rgba(0,0,0,.15); padding:0 14px; }
+  .totop.show { display:block; }
+  .snack { position:fixed; left:50%; bottom:150px; transform:translateX(-50%); z-index:12; display:none; width:min(92%,520px);
+           background:#1f2328; color:#fff; border-radius:12px; padding:12px 14px; font-size:17px; align-items:center; gap:12px;
+           justify-content:space-between; box-shadow:0 6px 18px rgba(0,0,0,.3); }
+  .snack.show { display:flex; }
+  .snack button { border:0; background:transparent; color:#8ab4ff; font-size:18px; font-weight:800; min-height:44px; cursor:pointer; }
+
+  /* full screens */
+  .screen { position:fixed; inset:0; z-index:20; background:var(--page); overflow:auto; display:none; }
+  .screen.open { display:block; }
+  .screen .inner { max-width:640px; margin:0 auto; padding:20px 16px calc(24px + env(safe-area-inset-bottom)); }
+  .screen h2 { font-size:24px; margin:4px 0 16px; }
+  .box { background:#fff; border:2px solid var(--line); border-radius:12px; padding:16px; margin-bottom:14px; }
+  .box.g { border-left:8px solid var(--green); } .box.r { border-left:8px solid var(--red); }
+  .box .k { font-size:18px; } .box .v { font-size:24px; font-weight:800; margin-top:2px; }
+  .words { font-size:17px; color:var(--text); margin-top:4px; }
+  .box ul { margin:10px 0 0; padding-left:20px; } .box li { margin-bottom:12px; font-size:18px; }
+  .box li .rs { color:var(--muted); font-size:16px; }
+  .done-icon { font-size:64px; text-align:center; margin:20px 0 6px; }
+  .done-text { font-size:21px; text-align:center; margin-bottom:18px; }
+  .hint { font-size:19px; background:#fff; border:2px solid var(--blue); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .hint.soft { border-color:var(--line); font-size:18px; }
+  .error { margin:40px 16px; padding:20px; background:var(--red-bg); color:var(--red); border:2px solid var(--red); border-radius:12px; font-size:19px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------ settings ------------------------------ */
+  var CONFIG = {
+    largeAmount: 50000,     // payments at or above this get a "Large amount" badge
+    maxReason: 80,          // Business Central approval comments hold 80 characters
+    searchFromLines: 16,    // the search box appears only for longer lists
+    reasons: ['Wrong amount', 'Duplicate entry', 'Need more details', 'Pay later'],
+    logo: ''                // optional: company logo as a data:image/png;base64,... string
+  };
+  /* ---------------------------------------------------------------------- */
+
+  var app = document.getElementById('app');
+  function $(id) { return document.getElementById(id); }
+  function store(key, value) {
+    try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch (e) { return null; }
+  }
+  function decode(s) {
+    s = s.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/]/g, '');
+    while (s.length % 4) s += '=';
+    var bin = atob(s), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function rs(n) {
+    n = Number(n || 0);
+    var whole = Math.round(n * 100) % 100 === 0;
+    return '₹' + n.toLocaleString('en-IN', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 });
+  }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function cleanReason(s) { return String(s || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, CONFIG.maxReason); }
+  function ranges(nums) {   // [2,3,4,7] -> "2-4, 7"
+    var out = [], i = 0;
+    while (i < nums.length) {
+      var j = i;
+      while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
+      out.push(j > i ? nums[i] + '-' + nums[j] : String(nums[i]));
+      i = j + 1;
+    }
+    return out.join(', ');
+  }
+  // "CASH PAID TO RAHUL AG SBI A/C" -> "Cash Paid To Rahul AG SBI A/C" (only for text written in capitals)
+  function niceCase(s) {
+    s = String(s || '');
+    if (/[a-z]/.test(s) || !/[A-Z]{3}/.test(s)) return s;
+    return s.split(/(\s+)/).map(function (w) {
+      var letters = w.replace(/[^A-Za-z]/g, '');
+      if (!letters || letters.length <= 3 || /\d/.test(w) || /[\/.&]/.test(w.replace(/\.$/, ''))) return w;
+      return w.charAt(0) + w.slice(1).toLowerCase();
+    }).join('');
+  }
+  function niceDate(iso, fallback) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+    if (!m) return fallback || '';
+    return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  function niceDateTime(iso, fallback) {
+    var t = Date.parse(iso || '');
+    if (isNaN(t)) return fallback || '';
+    return new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })
+      .replace(/\b(am|pm)\b/, function (x) { return x.toUpperCase(); });
+  }
+  // Indian number words: 208881 -> "Two Lakh Eight Thousand Eight Hundred Eighty One"
+  var ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve',
+              'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  var TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  function two(n) { return n < 20 ? ONES[n] : TENS[Math.floor(n / 10)] + (n % 10 ? ' ' + ONES[n % 10] : ''); }
+  function three(n) { var h = Math.floor(n / 100), r = n % 100; return (h ? ONES[h] + ' Hundred' + (r ? ' ' : '') : '') + (r ? two(r) : ''); }
+  function intWords(n) {
+    if (n === 0) return 'Zero';
+    var parts = [], crore = Math.floor(n / 10000000); n %= 10000000;
+    if (crore) parts.push(intWords(crore) + ' Crore');
+    var lakh = Math.floor(n / 100000); n %= 100000; if (lakh) parts.push(two(lakh) + ' Lakh');
+    var th = Math.floor(n / 1000); n %= 1000; if (th) parts.push(two(th) + ' Thousand');
+    if (n) parts.push(three(n));
+    return parts.join(' ');
+  }
+  function words(v) {
+    v = Math.round(Math.abs(Number(v || 0)) * 100);
+    var r = Math.floor(v / 100), p = v % 100;
+    return 'Rupees ' + intWords(r) + (p ? ' and ' + two(p) + ' paise' : '') + ' only';
+  }
+
+  /* ------------------------------ read the link ------------------------------ */
+  var data;
+  try {
+    var hash = location.hash.slice(1);
+    if (hash.length < 10) throw new Error('no data');
+    data = decode(hash);
+    if (!data.g || !data.r || !Array.isArray(data.l) || !data.l.length) throw new Error('bad data');
+    if (!/^EB[0-9A-F]{10}$/i.test(data.g)) throw new Error('bad code');
+  } catch (e) {
+    app.innerHTML = '<div class="error">This link is incomplete. Please open it again from the approval email, ' +
+                    'or use the Approve / Reject buttons in the email.</div>';
+    return;
+  }
+
+  // normalise lines into objects
+  var P = data.l.map(function (r, i) {
+    var acc = String(r[3] || ''), name = r[6] || '';
+    return {
+      i: i, no: Number(r[0]), voucher: r[2] || '', amount: Number(r[5] || 0),
+      who: name ? niceCase(name) : niceCase(r[4] || acc),
+      desc: niceCase(r[4] || ''),
+      account: acc.replace(/^G\/L Account\s*/, 'Account '),
+      date: niceDate(r[7], r[1]),
+      from: r[8] ? niceCase(r[8]) : ''
+    };
+  });
+  var N = P.length;
+  var state = { ok: P.map(function () { return true; }), why: P.map(function () { return ''; }), rejOnly: false, q: '', bigFirst: false };
+  var expired = false;
+  if (data.e) { var et = Date.parse(data.e); if (!isNaN(et) && et < Date.now()) expired = true; }
+  var deadline = niceDateTime(data.e, data.x);
+  var sentKey = 'ea-sent-' + data.g;
+  var grand = P.reduce(function (s, p) { return s + p.amount; }, 0);
+  var title = data.n ? niceCase(data.n) : (data.t || 'Payment approval');
+
+  /* ------------------------------ page ------------------------------ */
+  function render() {
+    var sentBefore = store(sentKey);
+    var h = '<div class="wrap"><header>' +
+      '<div class="brand">' + (CONFIG.logo ? '<img src="' + esc(CONFIG.logo) + '" alt="">' : '') + esc(data.c || '') + '</div>' +
+      '<h1>' + esc(title) + '</h1>' +
+      '<div class="facts"><b>' + plural(N, 'payment', 'payments') + '</b> &middot; Total <b>' + rs(grand) + '</b></div>' +
+      '<div class="sub">Sent by ' + esc(data.b || '') + (deadline ? ' &middot; Please decide by <b>' + esc(deadline) + '</b>' : '') + '</div>' +
+      '</header>';
+
+    if (expired) h += '<div class="banner bad">This request has expired. Please ask for the payments to be sent again.</div>';
+    if (sentBefore) h += '<div class="banner warn">You already sent a decision for these payments on ' + esc(sentBefore) +
+                         '. If you pressed SEND, nothing more is needed.</div>';
+
+    h += '<div class="controls"><div class="tabs" role="tablist">' +
+         '<button type="button" id="tAll" role="tab"></button><button type="button" id="tRej" role="tab"></button></div>' +
+         '<div class="row2">' + (N >= CONFIG.searchFromLines
+            ? '<input type="search" id="q" placeholder="Search name or amount" aria-label="Search payments">' : '<span style="flex:1"></span>') +
+         '<button type="button" class="sort" id="sort"></button></div></div>' +
+         '<div class="count" id="count" aria-live="polite"></div>' +
+         '<div class="empty" id="empty"><div id="emptyText"></div><button type="button" class="linkbtn" id="emptyAll">Show all payments</button></div>' +
+         '<main class="list" id="list" aria-label="Payments"></main>' +
+         '<div class="bulk"><button type="button" id="allOk">Approve all</button><button type="button" id="allNo">Reject all</button></div>' +
+         '<div class="trust">🔒 This page only prepares your reply email. Nothing is saved on this website.</div></div>' +
+         '<button type="button" class="totop" id="totop" aria-label="Back to top">↑ Top</button>' +
+         '<div class="snack" id="snack" role="status"><span id="snackText"></span><button type="button" id="undo">UNDO</button></div>' +
+         '<footer><div class="wrap"><div class="tot" id="tot" aria-live="polite"></div>' +
+         '<button type="button" class="big" id="cont">Continue ➜</button></div></footer>' +
+         '<div class="screen" id="check" role="dialog" aria-modal="true" aria-label="Check your decision"><div class="inner"></div></div>' +
+         '<div class="screen" id="done" role="dialog" aria-modal="true" aria-label="Almost done"><div class="inner"></div></div>';
+    app.innerHTML = h;
+    buildCards();
+    wire();
+    update();
+  }
+
+  function cardHtml(p) {
+    var chips = CONFIG.reasons.map(function (c) { return '<button type="button" data-chip="' + esc(c) + '">' + esc(c) + '</button>'; }).join('');
+    var meta = [];
+    if (p.from) meta.push('Paid from: ' + esc(p.from));
+    meta.push((p.voucher ? 'Voucher ' + esc(p.voucher) + ' &middot; ' : '') + esc(p.date));
+    if (p.who !== niceCase(p.desc) && p.account) meta.push(esc(p.account));
+    return '<article class="card" id="c' + p.i + '" aria-label="Payment ' + p.no + '">' +
+      '<div class="top"><span class="no">Payment ' + p.no + '</span>' +
+        (p.amount >= CONFIG.largeAmount ? '<span class="large">Large amount</span>' : '') + '</div>' +
+      '<div class="main"><div class="who">' + esc(p.who) + '</div><div class="amount">' + rs(p.amount) + '</div></div>' +
+      (p.desc && p.desc !== p.who ? '<div class="desc">' + esc(p.desc) + '</div>' : '') +
+      '<div class="meta">' + meta.join('<br>') + '</div>' +
+      '<div class="choice"><button type="button" class="ok" data-i="' + p.i + '" data-v="1">✔ Approve</button>' +
+        '<button type="button" class="nok" data-i="' + p.i + '" data-v="0">✖ Reject</button></div>' +
+      '<div class="reason"><div class="lbl">Reason (optional) – tap one or type</div>' +
+        '<div class="chips" data-i="' + p.i + '">' + chips + '</div>' +
+        '<input type="text" data-i="' + p.i + '" maxlength="' + CONFIG.maxReason + '" placeholder="Type a reason (optional)" ' +
+        'aria-label="Reason for rejecting payment ' + p.no + '" value="' + esc(state.why[p.i]) + '"></div>' +
+      '</article>';
+  }
+
+  function buildCards() {
+    var order = P.slice();
+    if (state.bigFirst) order.sort(function (a, b) { return b.amount - a.amount || a.no - b.no; });
+    $('list').innerHTML = order.map(cardHtml).join('');
+    $('sort').textContent = state.bigFirst ? 'Order: largest first' : 'Order: as entered';
+  }
+
+  function update() {
+    var okN = 0, okA = 0, noN = 0, noA = 0, visible = 0, q = state.q.trim().toLowerCase();
+    P.forEach(function (p) {
+      var card = $('c' + p.i), ok = state.ok[p.i];
+      card.classList.toggle('rejected', !ok);
+      var bOk = card.querySelector('.ok'), bNo = card.querySelector('.nok');
+      bOk.classList.toggle('sel', ok); bNo.classList.toggle('sel', !ok);
+      bOk.setAttribute('aria-pressed', ok); bNo.setAttribute('aria-pressed', !ok);
+      Array.prototype.forEach.call(card.querySelectorAll('[data-chip]'), function (b) { b.classList.toggle('sel', b.getAttribute('data-chip') === state.why[p.i]); });
+      if (ok) { okN++; okA += p.amount; } else { noN++; noA += p.amount; }
+      var text = (p.no + ' ' + p.who + ' ' + p.desc + ' ' + p.voucher + ' ' + p.account + ' ' + p.amount).toLowerCase();
+      var show = (!q || text.indexOf(q) >= 0) && (!state.rejOnly || !ok);
+      card.classList.toggle('hidden', !show);
+      if (show) visible++;
+    });
+    $('tAll').textContent = 'All (' + N + ')';
+    $('tRej').textContent = 'Rejected (' + noN + ')';
+    $('tAll').classList.toggle('on', !state.rejOnly); $('tRej').classList.toggle('on', state.rejOnly);
+    $('tAll').setAttribute('aria-selected', !state.rejOnly); $('tRej').setAttribute('aria-selected', state.rejOnly);
+    $('count').textContent = visible === N ? 'Showing all ' + plural(N, 'payment', 'payments') : 'Showing ' + visible + ' of ' + N + ' payments';
+    $('tot').innerHTML = '<span class="g">✔ ' + okN + ' approve &middot; ' + rs(okA) + '</span>' +
+                         '<span class="r">✖ ' + noN + ' reject &middot; ' + rs(noA) + '</span>';
+    $('cont').disabled = expired;
+    $('empty').style.display = visible ? 'none' : 'block';
+    $('emptyText').textContent = (state.rejOnly && !q) ? 'No payment is marked "Reject". All payments will be approved.' : 'Nothing found.';
+  }
+
+  function showAll() { state.rejOnly = false; state.q = ''; if ($('q')) $('q').value = ''; }
+  var snackTimer = null, undoState = null;
+  function snack(msg, before) {
+    undoState = before;
+    $('snackText').textContent = msg; $('snack').classList.add('show');
+    clearTimeout(snackTimer); snackTimer = setTimeout(function () { $('snack').classList.remove('show'); }, 7000);
+  }
+
+  function wire() {
+    $('tAll').onclick = function () { state.rejOnly = false; update(); };
+    $('tRej').onclick = function () { state.rejOnly = true; update(); };
+    $('emptyAll').onclick = function () { showAll(); update(); };
+    $('sort').onclick = function () { state.bigFirst = !state.bigFirst; buildCards(); update(); };
+    if ($('q')) $('q').addEventListener('input', function () { state.q = this.value; update(); });
+    $('allOk').onclick = function () {
+      var before = state.ok.slice(); state.ok = state.ok.map(function () { return true; }); showAll(); update();
+      snack('All ' + N + ' payments marked Approve.', before); window.scrollTo(0, 0);
+    };
+    $('allNo').onclick = function () {
+      var before = state.ok.slice(); state.ok = state.ok.map(function () { return false; }); showAll(); update();
+      snack('All ' + N + ' payments marked Reject.', before); window.scrollTo(0, 0);
+    };
+    $('undo').onclick = function () { if (undoState) { state.ok = undoState; undoState = null; update(); } $('snack').classList.remove('show'); };
+    $('totop').onclick = function () { window.scrollTo(0, 0); };
+    window.onscroll = function () { $('totop').classList.toggle('show', window.scrollY > 700); };
+
+    $('list').addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b) return;
+      if (b.hasAttribute('data-v')) {
+        state.ok[+b.getAttribute('data-i')] = b.getAttribute('data-v') === '1';
+        update();
+      } else if (b.hasAttribute('data-chip')) {
+        var k = +b.parentNode.getAttribute('data-i');
+        state.why[k] = b.getAttribute('data-chip');
+        $('c' + k).querySelector('.reason input').value = state.why[k];
+        update();
+      }
+    });
+    $('list').addEventListener('input', function (e) {
+      if (e.target.matches('.reason input')) { state.why[+e.target.getAttribute('data-i')] = e.target.value; update(); }
+    });
+    $('cont').onclick = openCheck;
+  }
+
+  /* ------------------------------ decision ------------------------------ */
+  function totals() {
+    var t = { okN: 0, okA: 0, noN: 0, noA: 0 };
+    P.forEach(function (p) { if (state.ok[p.i]) { t.okN++; t.okA += p.amount; } else { t.noN++; t.noA += p.amount; } });
+    return t;
+  }
+
+  function decisionText() {
+    var groups = {}, order = [], rejected = [];
+    P.forEach(function (p) {
+      if (state.ok[p.i]) return;
+      var reason = cleanReason(state.why[p.i]);
+      rejected.push(p.no);
+      if (!(reason in groups)) { groups[reason] = []; order.push(reason); }
+      groups[reason].push(p.no);
+    });
+    var lines = [];
+    if (rejected.length === N && order.length === 1) {
+      lines.push('REJECT ALL' + (order[0] ? ' Reason: ' + order[0] : ''));
+    } else {
+      order.forEach(function (reason) {
+        lines.push('REJECT ' + ranges(groups[reason].sort(function (a, b) { return a - b; })) + (reason ? ' Reason: ' + reason : ''));
+      });
+      if (rejected.length < N) lines.push(rejected.length ? 'APPROVE REST' : 'APPROVE ALL');
+    }
+    var t = totals();
+    // Everything after the "--" line is only for the reader of the email; the system ignores it.
+    lines.push('--');
+    lines.push('Please press SEND without changing this email.');
+    lines.push('Summary: ' + plural(t.okN, 'payment', 'payments') + ' approved (' + rs(t.okA) + '), ' +
+               plural(t.noN, 'payment', 'payments') + ' rejected (' + rs(t.noA) + ').');
+    return lines.join('\r\n') + '\r\n';
+  }
+
+  function mailLink() {
+    return 'mailto:' + encodeURIComponent(data.r).replace('%40', '@') +
+      '?subject=' + encodeURIComponent('Re: Sanction request decision [' + data.g + ']') +
+      '&body=' + encodeURIComponent(decisionText());
+  }
+
+  function openCheck() {
+    var t = totals(), list = '';
+    P.forEach(function (p) {
+      if (state.ok[p.i]) return;
+      var reason = cleanReason(state.why[p.i]);
+      list += '<li><b>Payment ' + p.no + '</b> &middot; ' + esc(p.who) + ' &middot; <b>' + rs(p.amount) + '</b><br>' +
+              '<span class="rs">Reason: ' + esc(reason || 'none given') + '</span></li>';
+    });
+    var h = '<h2>Please check your decision</h2>';
+    if (t.okN) h += '<div class="box g"><div class="k">✔ You are approving</div><div class="v">' + plural(t.okN, 'payment', 'payments') +
+                    ' &middot; ' + rs(t.okA) + '</div><div class="words">' + esc(words(t.okA)) + '</div></div>';
+    if (t.noN) h += '<div class="box r"><div class="k">✖ You are rejecting</div><div class="v">' + plural(t.noN, 'payment', 'payments') +
+                    ' &middot; ' + rs(t.noA) + '</div><div class="words">' + esc(words(t.noA)) + '</div><ul>' + list + '</ul></div>';
+    h += '<button type="button" class="big green" id="yes">✔ Yes, send my decision</button>' +
+         '<button type="button" class="plain" id="no">Go back and change</button>';
+    var s = $('check'); s.querySelector('.inner').innerHTML = h; s.classList.add('open'); s.scrollTop = 0;
+    $('yes').focus();
+    $('no').onclick = function () { s.classList.remove('open'); };
+    $('yes').onclick = function () {
+      store(sentKey, new Date().toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true }));
+      s.classList.remove('open');
+      openDone();
+      location.href = mailLink();
+    };
+  }
+
+  function openDone() {
+    var s = $('done');
+    s.querySelector('.inner').innerHTML =
+      '<div class="done-icon">✉️</div><h2 style="text-align:center">Almost done</h2>' +
+      '<div class="done-text">Your email has opened with your decision already written in it.</div>' +
+      '<div class="hint">Now press <b>SEND</b> in the email (the arrow ➤ button) to finish.</div>' +
+      '<div class="hint soft">You will receive a confirmation email in about 2 minutes. ' +
+      'If it does not come, please call the accounts team.</div>' +
+      '<button type="button" class="big" id="again">Open the email again</button>' +
+      '<button type="button" class="plain" id="toList">Back to the list</button>';
+    s.classList.add('open'); s.scrollTop = 0;
+    $('again').onclick = function () { location.href = mailLink(); };
+    $('toList').onclick = function () { s.classList.remove('open'); render(); };
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { $('check') && $('check').classList.remove('open'); }
+  });
+
+  render();
+})();
+</script>
+<noscript><div class="error">This page needs JavaScript. Please open it in Chrome or Safari,
+or use the Approve / Reject buttons in the approval email.</div></noscript>
+</body>
+</html>
