@@ -11,13 +11,14 @@
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>Payment approval</title>
 <!--
-  Payment approval page  (version 3.0)
+  Payment approval page  (version 3.2 - simple: approve / reject / smaller amount)
   ------------------------------------------------------------------------
   Opened from the "Review with checkboxes" button in the Business Central
   approval email. Everything shown comes from the part of the link after "#",
   which browsers never send to the web server. The page stores nothing on the
   server and makes no network calls. It only writes ONE reply email, e.g.
       REJECT 2 Reason: Wrong amount
+      PARTIAL 3 AMOUNT 7000.00 Reason: Only fuel bills
       APPROVE REST
   which the approver sends from his own mail app. The BC mail reader acts on it.
 
@@ -56,14 +57,15 @@
   .banner.bad  { background:var(--red-bg); color:var(--red); border:2px solid var(--red); font-weight:600; }
 
   /* controls */
-  .controls { padding:12px 12px 0; display:grid; gap:10px; }
+  .controls { padding:12px 12px 0; display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
   .tabs { display:grid; grid-template-columns:1fr 1fr; border:2px solid var(--blue); border-radius:12px; overflow:hidden; }
   .tabs button { min-height:52px; border:0; background:#fff; color:var(--blue); font-size:18px; font-weight:700; cursor:pointer; }
   .tabs button.on { background:var(--blue); color:#fff; }
-  .row2 { display:flex; gap:10px; }
-  .row2 input { flex:1; min-width:0; min-height:52px; padding:10px 14px; font-size:18px; border:2px solid var(--line); border-radius:12px; background:#fff; }
+  .row2 { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; }
+  .row2 input { min-width:0; min-height:52px; padding:10px 14px; font-size:18px; border:2px solid var(--line); border-radius:12px; background:#fff; }
   .sort { min-height:52px; padding:0 14px; border:2px solid var(--line); border-radius:12px; background:#fff; color:var(--text);
           font-size:17px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .searchbox { width:100%; min-height:52px; padding:10px 14px; font-size:18px; border:2px solid var(--line); border-radius:12px; background:#fff; }
   .count { font-size:16px; color:var(--muted); padding:8px 14px 0; }
 
   /* payment cards */
@@ -86,6 +88,28 @@
   .choice .ok.sel { background:var(--green-bg); border-color:var(--green); color:var(--green); }
   .choice .nok:not(.sel) { color:var(--red); border-color:#e3b3b0; }
   .choice .nok.sel { background:var(--red); border-color:var(--red); color:#fff; }
+  .card.partial { border-color:#d4a72c; border-left:10px solid #d4a72c; background:#fffbf2; }
+  .lessbtn { width:100%; margin-top:10px; min-height:52px; border:2px dashed #d4a72c; border-radius:12px; background:#fff;
+             color:var(--amber); font-size:18px; font-weight:700; cursor:pointer; }
+  .lessbtn.sel { background:var(--amber-bg); border-style:solid; }
+  .partbox { display:none; margin-top:12px; }
+  .card.partial .partbox { display:block; }
+  .card.partial.closed .partbox { display:none; }
+  .amount .was { font-size:15px; font-weight:600; color:var(--muted); text-decoration:line-through; text-align:right; }
+  .card.flash { box-shadow:0 0 0 4px #d4a72c; transition:box-shadow .3s; }
+  .partbox .lbl { font-size:17px; font-weight:600; margin-bottom:8px; }
+  .partbox input.amt { width:100%; min-height:56px; padding:10px 12px; font-size:22px; font-weight:700; border:2px solid #d4a72c;
+                       border-radius:10px; background:#fff; color:var(--text); }
+  .partbox input.amt.missing, .partbox input.amt:invalid { border-color:var(--red); outline:2px solid var(--red); }
+  .partrow { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; }
+  .partok { min-height:56px; padding:0 16px; border:0; border-radius:10px; background:var(--green); color:#fff;
+            font-size:18px; font-weight:800; cursor:pointer; white-space:nowrap; }
+  .partok:disabled { background:#b9c2bd; cursor:not-allowed; }
+  .phint { font-size:16px; margin-top:8px; color:var(--muted); }
+  .phint.good { color:var(--text); } .phint.bad { color:var(--red); font-weight:600; }
+  .card.partial .reason { display:block; }
+  .tot .a { color:var(--amber); font-weight:700; }
+  .box.a { border-left:8px solid #d4a72c; }
   .reason { display:none; margin-top:12px; padding-top:12px; border-top:1px dashed var(--line); }
   .card.rejected .reason { display:block; }
   .reason .lbl { font-size:17px; font-weight:600; margin-bottom:8px; }
@@ -194,14 +218,24 @@
     }
     return out.join(', ');
   }
-  // "CASH PAID TO RAHUL AG SBI A/C" -> "Cash Paid To Rahul AG SBI A/C" (only for text written in capitals)
+  // Text written in capitals is shown in normal case for easier reading:
+  // "CASH PAID TO ARVIND FOR ADV STAFF SBI A/C" -> "Cash Paid to Arvind for Adv Staff SBI A/C"
+  var KEEP = ['SBI','HDFC','ICICI','PNB','BOB','UBI','IDBI','GST','TDS','TCS','PAN','UPI','NEFT','RTGS','IMPS','CC','OD',
+              'AG','DT','NO','PVT','LTD','LLP','HO','RO','UP','MP','NCR','EMI','PF','ESI','ESIC','HR','IT','QR','CNG','LPG'];
+  var SMALL = ['TO','FOR','OF','AND','THE','IN','ON','BY','AT','A','AN','FROM','WITH','VIA','PER'];
   function niceCase(s) {
     s = String(s || '');
     if (/[a-z]/.test(s) || !/[A-Z]{3}/.test(s)) return s;
+    var first = true;
     return s.split(/(\s+)/).map(function (w) {
-      var letters = w.replace(/[^A-Za-z]/g, '');
-      if (!letters || letters.length <= 3 || /\d/.test(w) || /[\/.&]/.test(w.replace(/\.$/, ''))) return w;
-      return w.charAt(0) + w.slice(1).toLowerCase();
+      if (/^\s+$/.test(w)) return w;
+      var core = w.replace(/[^A-Za-z]/g, '');
+      var out;
+      if (!core || /\d/.test(w) || /[\/&]/.test(w) || KEEP.indexOf(core) >= 0) out = w;
+      else if (!first && SMALL.indexOf(core) >= 0) out = w.toLowerCase();
+      else out = w.charAt(0) + w.slice(1).toLowerCase();
+      first = false;
+      return out;
     }).join('');
   }
   function niceDate(iso, fallback) {
@@ -263,7 +297,9 @@
     };
   });
   var N = P.length;
-  var state = { ok: P.map(function () { return true; }), why: P.map(function () { return ''; }), rejOnly: false, q: '', bigFirst: false };
+  // mode per line: 'ok' = approve, 'no' = reject, 'part' = approve a smaller amount
+  var state = { mode: P.map(function () { return 'ok'; }), why: P.map(function () { return ''; }),
+                part: P.map(function () { return ''; }), open: P.map(function () { return false; }), rejOnly: false, q: '', bigFirst: false };
   var expired = false;
   if (data.e) { var et = Date.parse(data.e); if (!isNaN(et) && et < Date.now()) expired = true; }
   var deadline = niceDateTime(data.e, data.x);
@@ -271,9 +307,16 @@
   var grand = P.reduce(function (s, p) { return s + p.amount; }, 0);
   var title = data.n ? niceCase(data.n) : (data.t || 'Payment approval');
 
+  // smaller amount typed for line i -> number, or NaN if empty / not valid
+  function partValue(i) {
+    var t = String(state.part[i] || '').replace(/[,₹\s]/g, '');
+    if (!/^\d+(\.\d{1,2})?$/.test(t)) return NaN;
+    var v = Math.round(parseFloat(t) * 100) / 100;
+    return (v > 0 && v < P[i].amount) ? v : NaN;
+  }
+
   /* ------------------------------ page ------------------------------ */
   function render() {
-    var sentBefore = store(sentKey);
     var h = '<div class="wrap"><header>' +
       '<div class="brand">' + (CONFIG.logo ? '<img src="' + esc(CONFIG.logo) + '" alt="">' : '') + esc(data.c || '') + '</div>' +
       '<h1>' + esc(title) + '</h1>' +
@@ -282,19 +325,14 @@
       '</header>';
 
     if (expired) h += '<div class="banner bad">This request has expired. Please ask for the payments to be sent again.</div>';
-    if (sentBefore) h += '<div class="banner warn">You already sent a decision for these payments on ' + esc(sentBefore) +
-                         '. If you pressed SEND, nothing more is needed.</div>';
 
-    h += '<div class="controls"><div class="tabs" role="tablist">' +
-         '<button type="button" id="tAll" role="tab"></button><button type="button" id="tRej" role="tab"></button></div>' +
-         '<div class="row2">' + (N >= CONFIG.searchFromLines
-            ? '<input type="search" id="q" placeholder="Search name or amount" aria-label="Search payments">' : '<span style="flex:1"></span>') +
-         '<button type="button" class="sort" id="sort"></button></div></div>' +
+    h += (N >= CONFIG.searchFromLines
+            ? '<div class="controls"><input type="search" id="q" class="searchbox" placeholder="Search name or amount" aria-label="Search payments"></div>' : '') +
          '<div class="count" id="count" aria-live="polite"></div>' +
          '<div class="empty" id="empty"><div id="emptyText"></div><button type="button" class="linkbtn" id="emptyAll">Show all payments</button></div>' +
          '<main class="list" id="list" aria-label="Payments"></main>' +
          '<div class="bulk"><button type="button" id="allOk">Approve all</button><button type="button" id="allNo">Reject all</button></div>' +
-         '<div class="trust">🔒 This page only prepares your reply email. Nothing is saved on this website.</div></div>' +
+         '<div class="trust"></div></div>' +
          '<button type="button" class="totop" id="totop" aria-label="Back to top">↑ Top</button>' +
          '<div class="snack" id="snack" role="status"><span id="snackText"></span><button type="button" id="undo">UNDO</button></div>' +
          '<footer><div class="wrap"><div class="tot" id="tot" aria-live="polite"></div>' +
@@ -308,7 +346,6 @@
   }
 
   function cardHtml(p) {
-    var chips = CONFIG.reasons.map(function (c) { return '<button type="button" data-chip="' + esc(c) + '">' + esc(c) + '</button>'; }).join('');
     var meta = [];
     if (p.from) meta.push('Paid from: ' + esc(p.from));
     meta.push((p.voucher ? 'Voucher ' + esc(p.voucher) + ' &middot; ' : '') + esc(p.date));
@@ -316,53 +353,78 @@
     return '<article class="card" id="c' + p.i + '" aria-label="Payment ' + p.no + '">' +
       '<div class="top"><span class="no">Payment ' + p.no + '</span>' +
         (p.amount >= CONFIG.largeAmount ? '<span class="large">Large amount</span>' : '') + '</div>' +
-      '<div class="main"><div class="who">' + esc(p.who) + '</div><div class="amount">' + rs(p.amount) + '</div></div>' +
+      '<div class="main"><div class="who">' + esc(p.who) + '</div><div class="amount" id="amt' + p.i + '">' + rs(p.amount) + '</div></div>' +
       (p.desc && p.desc !== p.who ? '<div class="desc">' + esc(p.desc) + '</div>' : '') +
       '<div class="meta">' + meta.join('<br>') + '</div>' +
-      '<div class="choice"><button type="button" class="ok" data-i="' + p.i + '" data-v="1">✔ Approve</button>' +
-        '<button type="button" class="nok" data-i="' + p.i + '" data-v="0">✖ Reject</button></div>' +
-      '<div class="reason"><div class="lbl">Reason (optional) – tap one or type</div>' +
-        '<div class="chips" data-i="' + p.i + '">' + chips + '</div>' +
-        '<input type="text" data-i="' + p.i + '" maxlength="' + CONFIG.maxReason + '" placeholder="Type a reason (optional)" ' +
-        'aria-label="Reason for rejecting payment ' + p.no + '" value="' + esc(state.why[p.i]) + '"></div>' +
+      '<div class="choice"><button type="button" class="ok" data-i="' + p.i + '" data-v="ok">✔ Approve</button>' +
+        '<button type="button" class="nok" data-i="' + p.i + '" data-v="no">✖ Reject</button></div>' +
+      '<button type="button" class="lessbtn" data-i="' + p.i + '" data-v="part">✎ Approve a smaller amount</button>' +
+      '<div class="partbox"><div class="lbl">Amount to approve now (out of ' + rs(p.amount) + ')</div>' +
+        '<div class="partrow"><input type="text" class="amt" inputmode="decimal" autocomplete="off" data-i="' + p.i + '" placeholder="e.g. 5000" ' +
+        'aria-label="Smaller amount to approve for payment ' + p.no + '" value="' + esc(state.part[p.i]) + '">' +
+        '<button type="button" class="partok" data-i="' + p.i + '">✔ Approve</button></div>' +
+        '<div class="phint" id="ph' + p.i + '"></div></div>' +
       '</article>';
   }
 
   function buildCards() {
-    var order = P.slice();
-    if (state.bigFirst) order.sort(function (a, b) { return b.amount - a.amount || a.no - b.no; });
-    $('list').innerHTML = order.map(cardHtml).join('');
-    $('sort').textContent = state.bigFirst ? 'Order: largest first' : 'Order: as entered';
+    $('list').innerHTML = P.map(cardHtml).join('');
+  }
+
+  function totals() {
+    var t = { okN: 0, okA: 0, noN: 0, noA: 0, partN: 0, partA: 0, heldA: 0 };
+    P.forEach(function (p) {
+      var m = state.mode[p.i];
+      if (m === 'ok') { t.okN++; t.okA += p.amount; }
+      else if (m === 'no') { t.noN++; t.noA += p.amount; }
+      else { var v = partValue(p.i); t.partN++; if (!isNaN(v)) { t.partA += v; t.heldA += p.amount - v; } }
+    });
+    return t;
   }
 
   function update() {
-    var okN = 0, okA = 0, noN = 0, noA = 0, visible = 0, q = state.q.trim().toLowerCase();
+    var visible = 0, q = state.q.trim().toLowerCase();
     P.forEach(function (p) {
-      var card = $('c' + p.i), ok = state.ok[p.i];
-      card.classList.toggle('rejected', !ok);
-      var bOk = card.querySelector('.ok'), bNo = card.querySelector('.nok');
-      bOk.classList.toggle('sel', ok); bNo.classList.toggle('sel', !ok);
-      bOk.setAttribute('aria-pressed', ok); bNo.setAttribute('aria-pressed', !ok);
-      Array.prototype.forEach.call(card.querySelectorAll('[data-chip]'), function (b) { b.classList.toggle('sel', b.getAttribute('data-chip') === state.why[p.i]); });
-      if (ok) { okN++; okA += p.amount; } else { noN++; noA += p.amount; }
+      var card = $('c' + p.i), m = state.mode[p.i];
+      card.classList.toggle('rejected', m === 'no');
+      card.classList.toggle('partial', m === 'part');
+      var pv = m === 'part' ? partValue(p.i) : NaN, done = m === 'part' && !isNaN(pv) && !state.open[p.i];
+      card.classList.toggle('closed', done);
+      $('amt' + p.i).innerHTML = done
+        ? '<div class="was">' + rs(p.amount) + '</div>' + rs(pv) : rs(p.amount);
+      var bOk = card.querySelector('.ok'), bNo = card.querySelector('.nok'), bLess = card.querySelector('.lessbtn');
+      bOk.classList.toggle('sel', m === 'ok'); bNo.classList.toggle('sel', m === 'no'); bLess.classList.toggle('sel', m === 'part');
+      bLess.innerHTML = done ? '✎ Approving ' + rs(pv) + ' &middot; <u>change</u>' : '✎ Approve a smaller amount';
+      var bPart = card.querySelector('.partok');
+      bPart.disabled = isNaN(pv);
+      bPart.textContent = isNaN(pv) ? '✔ Approve' : '✔ Approve ' + rs(pv);
+      bOk.setAttribute('aria-pressed', m === 'ok'); bNo.setAttribute('aria-pressed', m === 'no'); bLess.setAttribute('aria-pressed', m === 'part');
+      if (m === 'part') {
+        var v = partValue(p.i), hint = $('ph' + p.i);
+        if (!String(state.part[p.i]).trim()) {
+          hint.className = 'phint'; hint.textContent = 'Type the amount you agree to pay now.';
+        } else if (isNaN(v)) {
+          hint.className = 'phint bad'; hint.textContent = 'Please enter an amount more than ₹0 and less than ' + rs(p.amount) + '.';
+        } else {
+          hint.className = 'phint'; hint.textContent = '';
+        }
+      }
       var text = (p.no + ' ' + p.who + ' ' + p.desc + ' ' + p.voucher + ' ' + p.account + ' ' + p.amount).toLowerCase();
-      var show = (!q || text.indexOf(q) >= 0) && (!state.rejOnly || !ok);
+      var show = !q || text.indexOf(q) >= 0;
       card.classList.toggle('hidden', !show);
       if (show) visible++;
     });
-    $('tAll').textContent = 'All (' + N + ')';
-    $('tRej').textContent = 'Rejected (' + noN + ')';
-    $('tAll').classList.toggle('on', !state.rejOnly); $('tRej').classList.toggle('on', state.rejOnly);
-    $('tAll').setAttribute('aria-selected', !state.rejOnly); $('tRej').setAttribute('aria-selected', state.rejOnly);
-    $('count').textContent = visible === N ? 'Showing all ' + plural(N, 'payment', 'payments') : 'Showing ' + visible + ' of ' + N + ' payments';
-    $('tot').innerHTML = '<span class="g">✔ ' + okN + ' approve &middot; ' + rs(okA) + '</span>' +
-                         '<span class="r">✖ ' + noN + ' reject &middot; ' + rs(noA) + '</span>';
+    var t = totals();
+    $('count').textContent = visible === N ? '' : 'Showing ' + visible + ' of ' + N + ' payments';
+    $('tot').innerHTML = '<span class="g">✔ ' + (t.okN + t.partN) + ' approve &middot; ' + rs(t.okA + t.partA) + '</span>' +
+                         '<span class="r">✖ ' + t.noN + ' reject &middot; ' + rs(t.noA) + '</span>' +
+                         (t.partN ? '<span class="a">✎ ' + t.partN + ' smaller amount' + (t.partN === 1 ? '' : 's') + '</span>' : '');
     $('cont').disabled = expired;
     $('empty').style.display = visible ? 'none' : 'block';
-    $('emptyText').textContent = (state.rejOnly && !q) ? 'No payment is marked "Reject". All payments will be approved.' : 'Nothing found.';
+    $('emptyText').textContent = 'Nothing found.';
   }
 
-  function showAll() { state.rejOnly = false; state.q = ''; if ($('q')) $('q').value = ''; }
+  function showAll() { state.q = ''; if ($('q')) $('q').value = ''; }
   var snackTimer = null, undoState = null;
   function snack(msg, before) {
     undoState = before;
@@ -371,20 +433,17 @@
   }
 
   function wire() {
-    $('tAll').onclick = function () { state.rejOnly = false; update(); };
-    $('tRej').onclick = function () { state.rejOnly = true; update(); };
     $('emptyAll').onclick = function () { showAll(); update(); };
-    $('sort').onclick = function () { state.bigFirst = !state.bigFirst; buildCards(); update(); };
     if ($('q')) $('q').addEventListener('input', function () { state.q = this.value; update(); });
     $('allOk').onclick = function () {
-      var before = state.ok.slice(); state.ok = state.ok.map(function () { return true; }); showAll(); update();
+      var before = state.mode.slice(); state.mode = state.mode.map(function () { return 'ok'; }); showAll(); update();
       snack('All ' + N + ' payments marked Approve.', before); window.scrollTo(0, 0);
     };
     $('allNo').onclick = function () {
-      var before = state.ok.slice(); state.ok = state.ok.map(function () { return false; }); showAll(); update();
+      var before = state.mode.slice(); state.mode = state.mode.map(function () { return 'no'; }); showAll(); update();
       snack('All ' + N + ' payments marked Reject.', before); window.scrollTo(0, 0);
     };
-    $('undo').onclick = function () { if (undoState) { state.ok = undoState; undoState = null; update(); } $('snack').classList.remove('show'); };
+    $('undo').onclick = function () { if (undoState) { state.mode = undoState; undoState = null; update(); } $('snack').classList.remove('show'); };
     $('totop').onclick = function () { window.scrollTo(0, 0); };
     window.onscroll = function () { $('totop').classList.toggle('show', window.scrollY > 700); };
 
@@ -392,33 +451,48 @@
       var b = e.target.closest('button');
       if (!b) return;
       if (b.hasAttribute('data-v')) {
-        state.ok[+b.getAttribute('data-i')] = b.getAttribute('data-v') === '1';
+        var i = +b.getAttribute('data-i');
+        state.mode[i] = b.getAttribute('data-v');
+        state.open[i] = state.mode[i] === 'part';
         update();
-      } else if (b.hasAttribute('data-chip')) {
-        var k = +b.parentNode.getAttribute('data-i');
-        state.why[k] = b.getAttribute('data-chip');
-        $('c' + k).querySelector('.reason input').value = state.why[k];
-        update();
+        if (state.mode[i] === 'part') $('c' + i).querySelector('.amt').focus();
       }
     });
     $('list').addEventListener('input', function (e) {
-      if (e.target.matches('.reason input')) { state.why[+e.target.getAttribute('data-i')] = e.target.value; update(); }
+      var i = +e.target.getAttribute('data-i');
+      if (e.target.matches('input.amt')) { state.part[i] = e.target.value; e.target.classList.remove('missing'); update(); }
+    });
+    // "✔ Approve" next to the amount (or Enter / "Done" on a phone keyboard) confirms the smaller amount
+    function confirmPart(i) {
+      var input = $('c' + i).querySelector('.amt');
+      if (isNaN(partValue(i))) { input.classList.add('missing'); input.focus(); return; }
+      input.blur();
+      state.open[i] = false;
+      update();
+      var card = $('c' + i);
+      card.classList.add('flash');
+      setTimeout(function () { card.classList.remove('flash'); }, 900);
+    }
+    $('list').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target.matches('input.amt')) { e.preventDefault(); confirmPart(+e.target.getAttribute('data-i')); }
+    });
+    $('list').addEventListener('click', function (e) {
+      var b = e.target.closest('button.partok');
+      if (b) confirmPart(+b.getAttribute('data-i'));
     });
     $('cont').onclick = openCheck;
   }
 
   /* ------------------------------ decision ------------------------------ */
-  function totals() {
-    var t = { okN: 0, okA: 0, noN: 0, noA: 0 };
-    P.forEach(function (p) { if (state.ok[p.i]) { t.okN++; t.okA += p.amount; } else { t.noN++; t.noA += p.amount; } });
-    return t;
-  }
-
   function decisionText() {
-    var groups = {}, order = [], rejected = [];
+    var groups = {}, order = [], rejected = [], partLines = [], fullOk = 0;
     P.forEach(function (p) {
-      if (state.ok[p.i]) return;
-      var reason = cleanReason(state.why[p.i]);
+      var m = state.mode[p.i], reason = cleanReason(state.why[p.i]);
+      if (m === 'ok') { fullOk++; return; }
+      if (m === 'part') {
+        partLines.push('PARTIAL ' + p.no + ' AMOUNT ' + partValue(p.i).toFixed(2) + (reason ? ' Reason: ' + reason : ''));
+        return;
+      }
       rejected.push(p.no);
       if (!(reason in groups)) { groups[reason] = []; order.push(reason); }
       groups[reason].push(p.no);
@@ -430,14 +504,16 @@
       order.forEach(function (reason) {
         lines.push('REJECT ' + ranges(groups[reason].sort(function (a, b) { return a - b; })) + (reason ? ' Reason: ' + reason : ''));
       });
-      if (rejected.length < N) lines.push(rejected.length ? 'APPROVE REST' : 'APPROVE ALL');
+      partLines.forEach(function (l) { lines.push(l); });
+      if (fullOk) lines.push(fullOk === N ? 'APPROVE ALL' : 'APPROVE REST');
     }
     var t = totals();
     // Everything after the "--" line is only for the reader of the email; the system ignores it.
     lines.push('--');
     lines.push('Please press SEND without changing this email.');
-    lines.push('Summary: ' + plural(t.okN, 'payment', 'payments') + ' approved (' + rs(t.okA) + '), ' +
-               plural(t.noN, 'payment', 'payments') + ' rejected (' + rs(t.noA) + ').');
+    lines.push('Summary: ' + plural(t.okN + t.partN, 'payment', 'payments') + ' approved (' + rs(t.okA + t.partA) + '), ' +
+               plural(t.noN, 'payment', 'payments') + ' rejected (' + rs(t.noA) + ')' +
+               (t.partN ? ', ' + rs(t.heldA) + ' kept for later' : '') + '.');
     return lines.join('\r\n') + '\r\n';
   }
 
@@ -448,25 +524,42 @@
   }
 
   function openCheck() {
-    var t = totals(), list = '';
+    // every "smaller amount" line needs a valid amount
+    var bad = P.filter(function (p) { return state.mode[p.i] === 'part' && isNaN(partValue(p.i)); });
+    if (bad.length) {
+      showAll(); update();
+      bad.forEach(function (p) { $('c' + p.i).querySelector('.amt').classList.add('missing'); });
+      var first = $('c' + bad[0].i);
+      first.scrollIntoView({ block: 'center' });
+      first.querySelector('.amt').focus({ preventScroll: true });
+      alert('Please enter the smaller amount for Payment ' + bad.map(function (p) { return p.no; }).join(', ') +
+            '. It must be more than ₹0 and less than the full amount. Or choose Approve or Reject instead.');
+      return;
+    }
+    var t = totals(), rejList = '', partList = '';
     P.forEach(function (p) {
-      if (state.ok[p.i]) return;
-      var reason = cleanReason(state.why[p.i]);
-      list += '<li><b>Payment ' + p.no + '</b> &middot; ' + esc(p.who) + ' &middot; <b>' + rs(p.amount) + '</b><br>' +
-              '<span class="rs">Reason: ' + esc(reason || 'none given') + '</span></li>';
+      var m = state.mode[p.i], reason = cleanReason(state.why[p.i]);
+      if (m === 'no') {
+        rejList += '<li><b>Payment ' + p.no + '</b> &middot; ' + esc(p.who) + ' &middot; <b>' + rs(p.amount) + '</b></li>';
+      } else if (m === 'part') {
+        var v = partValue(p.i);
+        partList += '<li><b>Payment ' + p.no + '</b> &middot; ' + esc(p.who) + '<br>Approve <b>' + rs(v) + '</b> of ' + rs(p.amount) +
+                    ' &middot; <b>' + rs(p.amount - v) + '</b> kept for later</li>';
+      }
     });
     var h = '<h2>Please check your decision</h2>';
-    if (t.okN) h += '<div class="box g"><div class="k">✔ You are approving</div><div class="v">' + plural(t.okN, 'payment', 'payments') +
+    if (t.okN) h += '<div class="box g"><div class="k">✔ You are approving in full</div><div class="v">' + plural(t.okN, 'payment', 'payments') +
                     ' &middot; ' + rs(t.okA) + '</div><div class="words">' + esc(words(t.okA)) + '</div></div>';
+    if (t.partN) h += '<div class="box a"><div class="k">✎ You are approving a smaller amount</div><div class="v">' + plural(t.partN, 'payment', 'payments') +
+                    ' &middot; ' + rs(t.partA) + '</div><div class="words">' + esc(words(t.partA)) + '</div></div>';
     if (t.noN) h += '<div class="box r"><div class="k">✖ You are rejecting</div><div class="v">' + plural(t.noN, 'payment', 'payments') +
-                    ' &middot; ' + rs(t.noA) + '</div><div class="words">' + esc(words(t.noA)) + '</div><ul>' + list + '</ul></div>';
+                    ' &middot; ' + rs(t.noA) + '</div><div class="words">' + esc(words(t.noA)) + '</div><ul>' + rejList + '</ul></div>';
     h += '<button type="button" class="big green" id="yes">✔ Yes, send my decision</button>' +
          '<button type="button" class="plain" id="no">Go back and change</button>';
     var s = $('check'); s.querySelector('.inner').innerHTML = h; s.classList.add('open'); s.scrollTop = 0;
     $('yes').focus();
     $('no').onclick = function () { s.classList.remove('open'); };
     $('yes').onclick = function () {
-      store(sentKey, new Date().toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true }));
       s.classList.remove('open');
       openDone();
       location.href = mailLink();
