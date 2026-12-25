@@ -561,10 +561,12 @@
             '. It must be more than ₹0 and less than the full amount. Or choose Approve or Reject instead.');
       return;
     }
-    var t = totals(), rejList = '', partList = '';
+    var t = totals(), rejList = '', partList = '', okList = '';
     P.forEach(function (p) {
       var m = state.mode[p.i], reason = cleanReason(state.why[p.i]);
-      if (m === 'no') {
+      if (m === 'ok') {
+        okList += '<li><b>Payment ' + p.no + '</b> &middot; ' + esc(p.who) + ' &middot; <b>' + rs(p.amount) + '</b></li>';
+      } else if (m === 'no') {
         rejList += '<li><b>Payment ' + p.no + '</b> &middot; ' + esc(p.who) + ' &middot; <b>' + rs(p.amount) + '</b></li>';
       } else if (m === 'part') {
         var v = partValue(p.i);
@@ -574,9 +576,9 @@
     });
     var h = '<h2>Please check your decision</h2>';
     if (t.okN) h += '<div class="box g"><div class="k">✔ You are approving in full</div><div class="v">' + plural(t.okN, 'payment', 'payments') +
-                    ' &middot; ' + rs(t.okA) + '</div><div class="words">' + esc(words(t.okA)) + '</div></div>';
+                    ' &middot; ' + rs(t.okA) + '</div><div class="words">' + esc(words(t.okA)) + '</div><ul>' + okList + '</ul></div>';
     if (t.partN) h += '<div class="box a"><div class="k">✎ You are approving a smaller amount</div><div class="v">' + plural(t.partN, 'payment', 'payments') +
-                    ' &middot; ' + rs(t.partA) + '</div><div class="words">' + esc(words(t.partA)) + '</div></div>';
+                    ' &middot; ' + rs(t.partA) + '</div><div class="words">' + esc(words(t.partA)) + '</div><ul>' + partList + '</ul></div>';
     if (t.noN) h += '<div class="box r"><div class="k">✖ You are rejecting</div><div class="v">' + plural(t.noN, 'payment', 'payments') +
                     ' &middot; ' + rs(t.noA) + '</div><div class="words">' + esc(words(t.noA)) + '</div><ul>' + rejList + '</ul></div>';
     h += '<button type="button" class="big green" id="yes">✔ Yes, send my decision</button>' +
