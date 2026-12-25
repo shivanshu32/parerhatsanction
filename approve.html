@@ -164,6 +164,8 @@
   .done-text { font-size:21px; text-align:center; margin-bottom:18px; }
   .hint { font-size:19px; background:#fff; border:2px solid var(--blue); border-radius:12px; padding:14px; margin-bottom:12px; }
   .hint.soft { border-color:var(--line); font-size:18px; }
+  .sendto { font-size:21px; font-weight:800; margin:10px 0; padding:10px; background:#f6f8fa; border-radius:10px;
+            word-break:break-all; user-select:all; -webkit-user-select:all; }
   .error { margin:40px 16px; padding:20px; background:var(--red-bg); color:var(--red); border:2px solid var(--red); border-radius:12px; font-size:19px; }
 </style>
 </head>
@@ -485,10 +487,10 @@
 
   /* ------------------------------ decision ------------------------------ */
   function decisionText() {
-    var groups = {}, order = [], rejected = [], partLines = [], fullOk = 0;
+    var groups = {}, order = [], rejected = [], partLines = [], okNos = [];
     P.forEach(function (p) {
       var m = state.mode[p.i], reason = cleanReason(state.why[p.i]);
-      if (m === 'ok') { fullOk++; return; }
+      if (m === 'ok') { okNos.push(p.no); return; }
       if (m === 'part') {
         partLines.push('PARTIAL ' + p.no + ' AMOUNT ' + partValue(p.i).toFixed(2) + (reason ? ' Reason: ' + reason : ''));
         return;
@@ -505,20 +507,43 @@
         lines.push('REJECT ' + ranges(groups[reason].sort(function (a, b) { return a - b; })) + (reason ? ' Reason: ' + reason : ''));
       });
       partLines.forEach(function (l) { lines.push(l); });
-      if (fullOk) lines.push(fullOk === N ? 'APPROVE ALL' : 'APPROVE REST');
+      // When anything is rejected or reduced, name the approved lines explicitly (never "REST"),
+      // so a payment with a smaller amount can never be approved in full by mistake.
+      if (okNos.length === N) lines.push('APPROVE ALL');
+      else if (okNos.length) lines.push('APPROVE ' + ranges(okNos.sort(function (a, b) { return a - b; })));
     }
     var t = totals();
     // Everything after the "--" line is only for the reader of the email; the system ignores it.
     lines.push('--');
-    lines.push('Please press SEND without changing this email.');
-    lines.push('Summary: ' + plural(t.okN + t.partN, 'payment', 'payments') + ' approved (' + rs(t.okA + t.partA) + '), ' +
-               plural(t.noN, 'payment', 'payments') + ' rejected (' + rs(t.noA) + ')' +
-               (t.partN ? ', ' + rs(t.heldA) + ' kept for later' : '') + '.');
+    lines.push('Summary:');
+    function item(p, extra) {
+      return '   Payment ' + p.no + (p.voucher ? ' (' + p.voucher + ')' : '') + ' - ' + p.who + ' - ' + extra;
+    }
+    var full = P.filter(function (p) { return state.mode[p.i] === 'ok'; }),
+        part = P.filter(function (p) { return state.mode[p.i] === 'part'; }),
+        rej  = P.filter(function (p) { return state.mode[p.i] === 'no'; });
+    if (full.length) {
+      lines.push('✔ Approved in full: ' + plural(t.okN, 'payment', 'payments') + ', ' + rs(t.okA));
+      full.forEach(function (p) { lines.push(item(p, rs(p.amount))); });
+    }
+    if (part.length) {
+      lines.push('✎ Approved a smaller amount: ' + plural(t.partN, 'payment', 'payments') + ', ' + rs(t.partA));
+      part.forEach(function (p) { lines.push(item(p, rs(partValue(p.i)) + ' (was ' + rs(p.amount) + ')')); });
+    }
+    if (rej.length) {
+      lines.push('✖ Rejected: ' + plural(t.noN, 'payment', 'payments') + ', ' + rs(t.noA));
+      rej.forEach(function (p) { lines.push(item(p, rs(p.amount))); });
+    }
     return lines.join('\r\n') + '\r\n';
   }
 
+  function toAddr() {
+    // remove spaces and invisible characters that break the To box in some mail apps
+    return String(data.r || '').replace(/[\s\u00A0\u200B-\u200D\u2060\uFEFF]/g, '').replace(/^mailto:/i, '');
+  }
+
   function mailLink() {
-    return 'mailto:' + encodeURIComponent(data.r).replace('%40', '@') +
+    return 'mailto:' + encodeURIComponent(toAddr()).replace('%40', '@') +
       '?subject=' + encodeURIComponent('Re: Sanction request decision [' + data.g + ']') +
       '&body=' + encodeURIComponent(decisionText());
   }
@@ -544,7 +569,7 @@
       } else if (m === 'part') {
         var v = partValue(p.i);
         partList += '<li><b>Payment ' + p.no + '</b> &middot; ' + esc(p.who) + '<br>Approve <b>' + rs(v) + '</b> of ' + rs(p.amount) +
-                    ' &middot; <b>' + rs(p.amount - v) + '</b> kept for later</li>';
+                    '</li>';
       }
     });
     var h = '<h2>Please check your decision</h2>';
@@ -572,12 +597,28 @@
       '<div class="done-icon">✉️</div><h2 style="text-align:center">Almost done</h2>' +
       '<div class="done-text">Your email has opened with your decision already written in it.</div>' +
       '<div class="hint">Now press <b>SEND</b> in the email (the arrow ➤ button) to finish.</div>' +
+      '<div class="hint soft">If the <b>To</b> box in the email is empty, tap <b>Copy</b> and paste this address into <b>To</b>:' +
+      '<div class="sendto" id="sendto">' + esc(toAddr()) + '</div>' +
+      '<button type="button" class="big" id="copyTo">Copy address</button></div>' +
       '<div class="hint soft">You will receive a confirmation email in about 2 minutes. ' +
       'If it does not come, please call the accounts team.</div>' +
       '<button type="button" class="big" id="again">Open the email again</button>' +
       '<button type="button" class="plain" id="toList">Back to the list</button>';
     s.classList.add('open'); s.scrollTop = 0;
     $('again').onclick = function () { location.href = mailLink(); };
+    $('copyTo').onclick = function () {
+      var b = $('copyTo');
+      function ok() { b.textContent = '✔ Copied - now paste it into To'; }
+      function manual() {
+        var r = document.createRange(); r.selectNodeContents($('sendto'));
+        var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        try { if (document.execCommand('copy')) { ok(); return; } } catch (e) {}
+        b.textContent = 'Press and hold the address above, then Copy';
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(toAddr()).then(ok, manual);
+      } else { manual(); }
+    };
     $('toList').onclick = function () { s.classList.remove('open'); render(); };
   }
 
